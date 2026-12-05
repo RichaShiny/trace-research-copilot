@@ -18,8 +18,8 @@
     </section>
     <section id="workspace" class="workspace" aria-live="polite">
       <div class="statusbar"><div><div class="eyebrow">Live change report</div><h2 id="report-title">Choose an API to begin</h2></div><span id="report-status" class="status"><span class="dot"></span>Ready</span></div>
-      <article class="change-card"><div class="change-top"><div id="endpoint" class="endpoint">—</div><p id="summary">Run a check to read current public API data.</p></div><div class="facts"><div class="fact"><small>What changed</small><strong id="change">No comparison yet</strong></div><div class="fact"><small>Live response</small><strong id="shape">—</strong></div><div class="fact"><small>Checked</small><strong id="checked">Not yet</strong></div></div><div class="next"><div class="spark">→</div><div><b id="next-title">Recommended next step</b><p id="next-text">Run a live check. Trace will save a baseline for this public API in this browser.</p></div></div></article>
-      <p class="source">Source: <a id="source-link" href="#" target="_blank" rel="noreferrer">—</a></p>
+      <article class="change-card"><div class="change-top"><div id="endpoint" class="endpoint">—</div><p id="summary">Run a check to read current public API data.</p></div><div class="facts"><div class="fact"><small>What changed</small><strong id="change">No comparison yet</strong></div><div class="fact"><small>Live response</small><strong id="shape">—</strong></div><div class="fact"><small>Checked</small><strong id="checked">Not yet</strong></div></div><div class="next"><div><button id="next-action" type="button">Run first check</button> <button id="download-report" type="button" hidden>Download JSON report</button><details id="inspect" hidden><summary>Inspect response fields</summary><pre id="field-list" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details></div></div></article>
+      <p class="source">Source: <a id="source-link" target="_blank" rel="noreferrer">—</a></p>
     </section>
     <section class="history" aria-live="polite">
       <div class="history-head"><div><div class="eyebrow">Shared snapshot history</div><h2>What changed over time</h2></div><p id="history-status">Loading scheduled checks…</p></div>
@@ -68,8 +68,86 @@
       el('history-list').textContent = 'Shared snapshots could not be loaded. You can still run a live check above.';
     }
     historySource.addEventListener('change',renderHistory);
-    async function runCheck(){const source=sources[select.value];button.disabled=true;button.textContent='Checking…';notice.className='notice';notice.textContent=`Reading live data from ${source.name}…`;setStatus('Checking');try{const response=await fetch(source.url,{headers:{Accept:'application/json'}});if(!response.ok)throw new Error(`The source returned ${response.status}`);const data=await response.json(),keys=labels(data),storageKey=`trace:snapshot:${select.value}`,previous=JSON.parse(localStorage.getItem(storageKey)||'null'),added=previous?keys.filter(key=>!previous.keys.includes(key)):[],removed=previous?previous.keys.filter(key=>!keys.includes(key)):[];localStorage.setItem(storageKey,JSON.stringify({keys,checkedAt:new Date().toISOString()}));const changed=previous&&(added.length||removed.length),now=new Date().toLocaleString([],{dateStyle:'medium',timeStyle:'short'});el('report-title').textContent=`${source.name} live check`;el('endpoint').textContent=new URL(source.url).hostname;el('summary').textContent=`Trace read the current public response from ${source.name}. ${describeKeys(keys)}.`;el('shape').textContent=describeKeys(keys);el('checked').textContent=now;el('source-link').href=source.url;el('source-link').textContent=new URL(source.url).hostname;if(!previous){el('change').textContent='First snapshot saved';el('next-title').textContent='Recommended next step';el('next-text').textContent='Run this check again later. Trace will compare the next live response with the snapshot it saved on this device.';setStatus('Baseline saved');notice.textContent='Live data received. Trace saved a first comparison snapshot in this browser.'}else if(changed){const details=[added.length&&`${added.join(', ')} added`,removed.length&&`${removed.join(', ')} removed`].filter(Boolean).join('; ');el('change').textContent=details;el('next-title').textContent='Recommended next step';el('next-text').textContent=`Review the changed fields before any product flow relying on ${source.audience} runs again.`;setStatus('Change detected','warning');notice.textContent='Live data received. Its visible response fields changed from the last saved snapshot.'}else{el('change').textContent='No visible field change';el('next-title').textContent='Recommended next step';el('next-text').textContent='The visible response shape matches the saved snapshot. Check again after the source publishes an update.';setStatus('Matches snapshot');notice.textContent='Live data received. Its visible response fields match the last snapshot.'}}catch(error){el('report-title').textContent='Live check could not finish';el('summary').textContent='The selected public source did not return data to this browser.';el('change').textContent='No snapshot saved';el('shape').textContent='Unavailable';el('checked').textContent='Try again';el('next-text').textContent='Try the check again or choose another public source.';setStatus('Check unavailable','problem');notice.className='notice error';notice.textContent=error.message}finally{button.disabled=false;button.textContent='Run live check'}}
-    button.addEventListener('click',runCheck);loadHistory();
+    const nextAction = el('next-action');
+    const download = el('download-report');
+    const inspect = el('inspect');
+    let latestReport;
+
+    function readBaseline(key) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(key));
+        return Array.isArray(saved?.keys) && saved.keys.every(field => typeof field === 'string') ? saved : null;
+      } catch { return null; }
+    }
+
+    async function runCheck() {
+      const id = select.value;
+      const source = sources[id];
+      const storageKey = 'trace:snapshot:' + id;
+      const previous = readBaseline(storageKey);
+      for (const control of [select, button, nextAction]) control.disabled = true;
+      latestReport = null;
+      inspect.hidden = download.hidden = true;
+      inspect.open = false;
+      el('source-link').href = source.url;
+      el('source-link').textContent = new URL(source.url).hostname;
+      el('endpoint').textContent = new URL(source.url).hostname;
+      notice.className = 'notice';
+      notice.textContent = 'Reading ' + source.name + '…';
+      setStatus('Checking');
+      try {
+        const response = await fetch(source.url, {cache:'no-store', headers:{Accept:'application/json'}, signal:AbortSignal.timeout(20000)});
+        if (!response.ok) throw new Error('The source returned HTTP ' + response.status);
+        const data = await response.json();
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Expected a JSON object from this source.');
+        const fields = labels(data);
+        const checkedAt = new Date().toISOString();
+        const added = previous ? fields.filter(field => !previous.keys.includes(field)) : [];
+        const removed = previous ? previous.keys.filter(field => !fields.includes(field)) : [];
+        let saved = true;
+        try { localStorage.setItem(storageKey, JSON.stringify({keys:fields, checkedAt})); }
+        catch { saved = false; }
+        latestReport = {source:source.name, url:source.url, checkedAt, baseline:previous, fields, added, removed};
+        el('report-title').textContent = source.name + ' live check';
+        el('shape').textContent = describeKeys(fields);
+        el('checked').textContent = new Date(checkedAt).toLocaleString();
+        el('change').textContent = previous ? added.length + ' added · ' + removed.length + ' removed' : 'First observation';
+        el('summary').textContent = previous ? 'Compared with the snapshot from ' + new Date(previous.checkedAt).toLocaleString() + '.' : 'Inspect the current fields below or run another check to compare.';
+        el('field-list').textContent = [
+          ...(previous ? ['Added: ' + (added.join(', ') || 'None'), 'Removed: ' + (removed.join(', ') || 'None'), ''] : []),
+          'Current fields (' + fields.length + ')', ...fields
+        ].join('\n');
+        inspect.hidden = download.hidden = false;
+        inspect.open = Boolean(added.length || removed.length);
+        nextAction.textContent = 'Check again';
+        setStatus(!previous ? 'First observation' : added.length || removed.length ? 'Change detected' : 'Matches snapshot');
+        notice.textContent = saved ? 'Check complete. Snapshot saved on this device.' : 'Check complete. Browser storage is unavailable. Download the report to keep it.';
+      } catch (error) {
+        el('report-title').textContent = source.name + ' check failed';
+        el('summary').textContent = 'The previous snapshot is still available for the next successful check.';
+        for (const key of ['change','shape','checked']) el(key).textContent = '—';
+        nextAction.textContent = 'Retry check';
+        setStatus('Check unavailable','problem');
+        notice.className = 'notice error';
+        notice.textContent = error.message;
+      } finally {
+        for (const control of [select, button, nextAction]) control.disabled = false;
+      }
+    }
+
+    download.addEventListener('click', () => {
+      if (!latestReport) return;
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(new Blob([JSON.stringify(latestReport,null,2)], {type:'application/json'}));
+      link.href = url;
+      link.download = 'trace-' + new URL(latestReport.url).hostname + '-' + latestReport.checkedAt.slice(0,10) + '.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url),1000);
+    });
+    select.addEventListener('change', () => { nextAction.textContent = 'Check ' + sources[select.value].name; });
+    button.addEventListener('click',runCheck);
+    nextAction.addEventListener('click',runCheck);
+    loadHistory();
   </script>
 </body>
 </html>
