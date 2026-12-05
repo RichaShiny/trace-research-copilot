@@ -1,21 +1,23 @@
-# Trace
+# Trace — API Change Tracker
 
-Trace is an API change monitor for product teams. It turns a technical API update into a simple answer: what changed, who it affects, and what to do next.
+Trace monitors the top-level fields in three public API responses. Open the shared timeline to see when a source was checked and which fields appeared or disappeared. [Open the live demo](https://trace-evidence-research.richa-tigiripally.chatgpt.site/)
 
-## Live demo
+## What Trace monitors
 
-[Open Trace](https://trace-evidence-research.richa-tigiripally.chatgpt.site/)
+| Source | Response checked |
+| --- | --- |
+| GitHub | REST API root |
+| Open-Meteo | Current weather for New York City |
+| USGS | Past-day earthquake feed |
 
-## Live public API checks
+## How the shared timeline works
 
-Trace can fetch current data from three public sources: GitHub, Open-Meteo, and the USGS earthquake feed. It saves a small local snapshot for each source and explains whether the visible response fields changed on a later check.
+A [GitHub Actions workflow](.github/workflows/monitor-public-apis.yml) is scheduled every six hours and can also be run manually. For each source, it compares the current set of top-level field names with the previous snapshot. It saves the latest 60 snapshots across all three sources in the [shared history](dist/data/monitor-history.json).
 
-The live checks are deliberately credential-free and the snapshots stay in the visitor's browser. A production backend will add shared history, scheduled checks, impact analysis, and notifications.
+A commit titled `update API monitoring history` records a successful check. Even when the response has the same fields, the check produces a new timestamp. To see whether the structure changed, inspect the `added` and `removed` lists in the snapshot.
 
-## Current prototype
+## What a change means
 
-This version demonstrates a working live-data flow with public sources. Connecting customer APIs, shared monitoring history, and automated code fixes is the next backend milestone.
+If the weather API adds a top-level field, Trace records its name. A new temperature value or a change inside the existing `current` object leaves the top-level field list unchanged. The same limit applies to individual earthquakes inside the USGS `features` array.
 
-## Project structure
-
-- `dist/` — static product interface
+The static interface lives in [dist/](dist/). In addition to the shared timeline, visitors can run live checks and keep snapshots in their own browser.
